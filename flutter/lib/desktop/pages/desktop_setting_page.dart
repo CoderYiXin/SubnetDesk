@@ -14,7 +14,6 @@ import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
-import 'package:flutter_hbb/models/printer_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/plugin/manager.dart';
@@ -49,16 +48,13 @@ class _TabInfo {
   _TabInfo(this.key, this.label, this.unselected, this.selected);
 }
 
-enum SettingsTabKey { general, display, printer, about }
+enum SettingsTabKey { general, display, about }
 
 class DesktopSettingPage extends StatefulWidget {
   final SettingsTabKey initialTabkey;
   static final List<SettingsTabKey> tabKeys = [
     SettingsTabKey.general,
     if (!bind.isIncomingOnly()) SettingsTabKey.display,
-    if (isWindows &&
-        bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
-      SettingsTabKey.printer,
     SettingsTabKey.about,
   ];
 
@@ -178,11 +174,6 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
             ),
           );
           break;
-        case SettingsTabKey.printer:
-          settingTabs.add(
-            _TabInfo(tab, 'Printer', Icons.print_outlined, Icons.print),
-          );
-          break;
         case SettingsTabKey.about:
           settingTabs.add(
             _TabInfo(tab, 'About', Icons.info_outline, Icons.info),
@@ -202,9 +193,6 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           break;
         case SettingsTabKey.display:
           children.add(const _Display());
-          break;
-        case SettingsTabKey.printer:
-          children.add(const _Printer());
           break;
         case SettingsTabKey.about:
           children.add(const _About());
@@ -1185,176 +1173,6 @@ class _DisplayState extends State<_Display> {
   }
 }
 
-class _Printer extends StatefulWidget {
-  const _Printer({super.key});
-
-  @override
-  State<_Printer> createState() => __PrinterState();
-}
-
-class __PrinterState extends State<_Printer> {
-  @override
-  Widget build(BuildContext context) {
-    final scrollController = ScrollController();
-    return ListView(
-      controller: scrollController,
-      children: [outgoing(context), incoming(context)],
-    ).marginOnly(bottom: _kListViewBottomMargin);
-  }
-
-  Widget outgoing(BuildContext context) {
-    final isSupportPrinterDriver =
-        bind.mainGetCommonSync(key: 'is-support-printer-driver') == 'true';
-
-    Widget tipOsNotSupported() {
-      return Align(
-        alignment: Alignment.topLeft,
-        child: Text(translate('printer-os-requirement-tip')),
-      ).marginOnly(left: _kCardLeftMargin);
-    }
-
-    Widget tipClientNotInstalled() {
-      return Align(
-        alignment: Alignment.topLeft,
-        child: Text(
-          translate('printer-requires-installed-{$appName}-client-tip'),
-        ),
-      ).marginOnly(left: _kCardLeftMargin);
-    }
-
-    Widget tipPrinterNotInstalled() {
-      final failedMsg = ''.obs;
-      platformFFI.registerEventHandler(
-        'install-printer-res',
-        'install-printer-res',
-        (evt) async {
-          if (evt['success'] as bool) {
-            setState(() {});
-          } else {
-            failedMsg.value = evt['msg'] as String;
-          }
-        },
-        replace: true,
-      );
-      return Column(
-        children: [
-          Obx(
-            () => failedMsg.value.isNotEmpty
-                ? Offstage()
-                : Align(
-                    alignment: Alignment.topLeft,
-                    child: Text(
-                      translate('printer-{$appName}-not-installed-tip'),
-                    ).marginOnly(bottom: 10.0),
-                  ),
-          ),
-          Obx(
-            () => failedMsg.value.isEmpty
-                ? Offstage()
-                : Align(
-                    alignment: Alignment.topLeft,
-                    child: Text(
-                      failedMsg.value,
-                      style: DefaultTextStyle.of(
-                        context,
-                      ).style.copyWith(color: Colors.red),
-                    ).marginOnly(bottom: 10.0),
-                  ),
-          ),
-          _Button('Install {$appName} Printer', () {
-            failedMsg.value = '';
-            bind.mainSetCommon(key: 'install-printer', value: '');
-          }),
-        ],
-      ).marginOnly(left: _kCardLeftMargin, bottom: 2.0);
-    }
-
-    Widget tipReady() {
-      return Align(
-        alignment: Alignment.topLeft,
-        child: Text(translate('printer-{$appName}-ready-tip')),
-      ).marginOnly(left: _kCardLeftMargin);
-    }
-
-    final installed = bind.mainIsInstalled();
-    // `is-printer-installed` may fail, but it's rare case.
-    // Add additional error message here if it's really needed.
-    final isPrinterInstalled =
-        bind.mainGetCommonSync(key: 'is-printer-installed') == 'true';
-
-    final List<Widget> children = [];
-    if (!isSupportPrinterDriver) {
-      children.add(tipOsNotSupported());
-    } else {
-      children.addAll([
-        if (!installed) tipClientNotInstalled(),
-        if (installed && !isPrinterInstalled) tipPrinterNotInstalled(),
-        if (installed && isPrinterInstalled) tipReady(),
-      ]);
-    }
-    return _Card(title: 'Outgoing Print Jobs', children: children);
-  }
-
-  Widget incoming(BuildContext context) {
-    onRadioChanged(String value) async {
-      await bind.mainSetLocalOption(
-        key: kKeyPrinterIncomingJobAction,
-        value: value,
-      );
-      setState(() {});
-    }
-
-    PrinterOptions printerOptions = PrinterOptions.load();
-    return _Card(
-      title: 'Incoming Print Jobs',
-      children: [
-        _Radio(
-          context,
-          value: kValuePrinterIncomingJobDismiss,
-          groupValue: printerOptions.action,
-          label: 'Dismiss',
-          onChanged: onRadioChanged,
-        ),
-        _Radio(
-          context,
-          value: kValuePrinterIncomingJobDefault,
-          groupValue: printerOptions.action,
-          label: 'use-the-default-printer-tip',
-          onChanged: onRadioChanged,
-        ),
-        _Radio(
-          context,
-          value: kValuePrinterIncomingJobSelected,
-          groupValue: printerOptions.action,
-          label: 'use-the-selected-printer-tip',
-          onChanged: onRadioChanged,
-        ),
-        if (printerOptions.printerNames.isNotEmpty)
-          ComboBox(
-            initialKey: printerOptions.printerName,
-            keys: printerOptions.printerNames,
-            values: printerOptions.printerNames,
-            enabled: printerOptions.action == kValuePrinterIncomingJobSelected,
-            onChanged: (value) async {
-              await bind.mainSetLocalOption(
-                key: kKeyPrinterSelected,
-                value: value,
-              );
-              setState(() {});
-            },
-          ).marginOnly(left: 10),
-        _OptionCheckBox(
-          context,
-          'auto-print-tip',
-          kKeyPrinterAllowAutoPrint,
-          isServer: false,
-          enabled: printerOptions.action != kValuePrinterIncomingJobDismiss,
-        ),
-      ],
-    );
-  }
-}
-
 class _About extends StatefulWidget {
   const _About({Key? key}) : super(key: key);
 
@@ -1363,19 +1181,295 @@ class _About extends StatefulWidget {
 }
 
 class _AboutState extends State<_About> {
+  static const _updateEvent = 'software_update';
+  static const _updateHandler = 'desktop-settings-about';
+  late final Future<Map<String, String>> _aboutInfo;
+  Map<String, dynamic> _updateState = const {};
+  bool _updateActionPending = false;
+  bool _exportPending = false;
+  String _exportStatus = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _aboutInfo = () async {
+      final version = await bind.mainGetVersion();
+      final buildDate = await bind.mainGetBuildDate();
+      final fingerprint = await bind.mainGetFingerprint();
+      return {
+        'version': version,
+        'buildDate': buildDate,
+        'fingerprint': fingerprint,
+      };
+    }();
+    if (isWindows || isMacOS) {
+      platformFFI.registerEventHandler(_updateEvent, _updateHandler, (
+        evt,
+      ) async {
+        if (mounted) {
+          setState(() => _updateState = Map<String, dynamic>.from(evt));
+        }
+      }, replace: true);
+      bind.mainGetSoftwareUpdateState().then((value) {
+        if (!mounted || value.isEmpty) return;
+        try {
+          setState(() => _updateState = jsonDecode(value));
+        } catch (e) {
+          debugPrint('Invalid software update state: $e');
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    if (isWindows || isMacOS) {
+      platformFFI.unregisterEventHandler(_updateEvent, _updateHandler);
+    }
+    super.dispose();
+  }
+
+  Future<void> _exportDiagnostics() async {
+    if (_exportPending) return;
+    setState(() {
+      _exportPending = true;
+      _exportStatus = '';
+    });
+    try {
+      final path = await FilePicker.saveFile(
+        dialogTitle: translate('Export diagnostic bundle'),
+        fileName:
+            'SubnetDesk-diagnostics-${DateTime.now().millisecondsSinceEpoch}.zip',
+        allowedExtensions: ['zip'],
+        type: FileType.custom,
+      );
+      if (path == null) return;
+      final destination = path;
+      final error = await bind.mainExportDiagnostics(
+        request: jsonEncode({
+          'path': destination,
+          'system': Platform.operatingSystemVersion,
+        }),
+      );
+      if (mounted) {
+        setState(
+          () => _exportStatus = error.isEmpty
+              ? '${translate('Successful')}: $destination'
+              : '${translate('Failed')}: $error',
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _exportStatus = '${translate('Failed')}: $error');
+      }
+    } finally {
+      if (mounted) setState(() => _exportPending = false);
+    }
+  }
+
+  Widget _diagnosticsSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 28),
+        Text(translate('Diagnostic bundle description')),
+        const SizedBox(height: 8),
+        ElevatedButton.icon(
+          onPressed: _exportPending ? null : _exportDiagnostics,
+          icon: _exportPending
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.download),
+          label: Text(translate('Export diagnostic bundle')),
+        ),
+        if (_exportStatus.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: SelectableText(_exportStatus),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _runUpdateAction(Future<String> Function() action) async {
+    if (_updateActionPending) return;
+    setState(() => _updateActionPending = true);
+    try {
+      final error = await action();
+      if (error.isNotEmpty && mounted) {
+        final stateJson = await bind.mainGetSoftwareUpdateState();
+        Map<String, dynamic>? latestState;
+        try {
+          latestState = Map<String, dynamic>.from(jsonDecode(stateJson));
+        } catch (_) {}
+        if (mounted) {
+          setState(() {
+            _updateState = latestState?['state'] == 'deferred'
+                ? latestState!
+                : {
+                    ...?latestState,
+                    ..._updateState,
+                    'state': 'failed',
+                    'message': error,
+                  };
+          });
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _updateActionPending = false);
+    }
+  }
+
+  Widget _softwareUpdateSection() {
+    final state = _updateState['state']?.toString() ?? 'idle';
+    final availableVersion =
+        _updateState['available_version']?.toString() ?? '';
+    final currentVersion = _updateState['current_version']?.toString() ?? '';
+    final message = _updateState['message']?.toString() ?? '';
+    final releaseNotesUrl = _updateState['release_notes_url']?.toString() ?? '';
+    final progress = (_updateState['progress'] as num?)?.toInt() ?? 0;
+    final autoCheck = _updateState['auto_check'] == true;
+    final autoDownload = _updateState['auto_download'] == true;
+    final busy =
+        _updateActionPending ||
+        state == 'checking' ||
+        state == 'downloading' ||
+        state == 'installing';
+
+    String status;
+    switch (state) {
+      case 'checking':
+        status = '${translate('Update')}…';
+        break;
+      case 'up_to_date':
+        status = '${translate('Version')}: $currentVersion';
+        break;
+      case 'available':
+        status = '${translate('Update')}: $availableVersion';
+        break;
+      case 'downloading':
+        status = '${translate('Download')}: $progress%';
+        break;
+      case 'ready':
+        status = message.isEmpty
+            ? '${translate('Ready')}: $availableVersion'
+            : message;
+        break;
+      case 'installing':
+        status = '${translate('Install')}…';
+        break;
+      case 'deferred':
+      case 'failed':
+      case 'disabled':
+        status = message.isEmpty ? translate('Failed') : message;
+        break;
+      default:
+        status = message;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 28),
+        Text(
+          translate('Auto update'),
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(translate('Check for software update on startup')),
+          value: autoCheck,
+          onChanged: busy
+              ? null
+              : (value) async {
+                  setState(() {
+                    _updateState = {
+                      ..._updateState,
+                      'auto_check': value,
+                      'auto_download': value && autoDownload,
+                    };
+                  });
+                  await bind.mainSetSoftwareUpdatePreferences(
+                    autoCheck: value,
+                    autoDownload: value && autoDownload,
+                  );
+                },
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text('${translate('Auto update')} · ${translate('Download')}'),
+          value: autoDownload,
+          onChanged: busy
+              ? null
+              : (value) async {
+                  setState(() {
+                    _updateState = {
+                      ..._updateState,
+                      'auto_check': value || autoCheck,
+                      'auto_download': value,
+                    };
+                  });
+                  await bind.mainSetSoftwareUpdatePreferences(
+                    autoCheck: value || autoCheck,
+                    autoDownload: value,
+                  );
+                },
+        ),
+        if (state == 'downloading')
+          LinearProgressIndicator(value: progress.clamp(0, 100) / 100),
+        if (status.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: SelectableText(
+              status,
+              style: TextStyle(
+                color: state == 'failed' || state == 'disabled'
+                    ? Colors.red
+                    : null,
+              ),
+            ),
+          ),
+        Wrap(
+          spacing: 8,
+          children: [
+            ElevatedButton(
+              onPressed: busy
+                  ? null
+                  : () => _runUpdateAction(bind.mainCheckSoftwareUpdate),
+              child: Text(translate('Update')),
+            ),
+            if (state == 'available')
+              ElevatedButton(
+                onPressed: busy
+                    ? null
+                    : () => _runUpdateAction(bind.mainDownloadSoftwareUpdate),
+                child: Text(translate('Download')),
+              ),
+            if (state == 'ready' || state == 'deferred')
+              ElevatedButton(
+                onPressed: busy
+                    ? null
+                    : () => _runUpdateAction(bind.mainInstallSoftwareUpdate),
+                child: Text(translate('Install')),
+              ),
+            if (releaseNotesUrl.isNotEmpty)
+              TextButton(
+                onPressed: () => launchUrlString(releaseNotesUrl),
+                child: Text(translate('Changelog')),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return futureBuilder(
-      future: () async {
-        final version = await bind.mainGetVersion();
-        final buildDate = await bind.mainGetBuildDate();
-        final fingerprint = await bind.mainGetFingerprint();
-        return {
-          'version': version,
-          'buildDate': buildDate,
-          'fingerprint': fingerprint,
-        };
-      }(),
+      future: _aboutInfo,
       hasData: (data) {
         final version = data['version'].toString();
         final buildDate = data['buildDate'].toString();
@@ -1406,6 +1500,8 @@ class _AboutState extends State<_About> {
                         '${translate('Fingerprint')}: $fingerprint',
                       ).marginSymmetric(vertical: 4.0),
                     ),
+                  if (isWindows || isMacOS) _softwareUpdateSection(),
+                  if (!isWeb) _diagnosticsSection(),
                   Container(
                     decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
                     padding: const EdgeInsets.symmetric(

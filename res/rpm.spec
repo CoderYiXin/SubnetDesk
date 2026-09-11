@@ -1,5 +1,5 @@
 Name:       subnetdesk
-Version:    1.2.2
+Version:    1.3.0
 Release:    0
 Summary:    RPM package
 License:    GPL-3.0

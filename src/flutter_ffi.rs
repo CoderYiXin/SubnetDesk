@@ -113,6 +113,11 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
     {
         // core_main's init_log does not work for flutter since it is only applied to its load_library in main.c
         hbb_common::init_log(false, "flutter_ffi");
+        #[cfg(all(
+            feature = "software-update",
+            any(target_os = "windows", target_os = "macos")
+        ))]
+        crate::software_update::start_scheduler();
     }
 }
 
@@ -1039,8 +1044,97 @@ pub fn main_uri_prefix_sync() -> SyncReturn<String> {
     SyncReturn(crate::get_uri_prefix())
 }
 
+/// Runs on the bridge worker pool, keeping ZIP I/O off the UI thread.
+pub fn main_export_diagnostics(request: String) -> String {
+    crate::diagnostics::export(&request)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default()
+}
+
+pub fn main_record_flutter_error(message: String) -> String {
+    crate::diagnostics::record_flutter_error(&message)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default()
+}
+
 pub fn main_get_version() -> String {
     get_version()
+}
+
+pub fn main_get_software_update_state() -> String {
+    #[cfg(all(
+        feature = "software-update",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    return crate::software_update::state_json();
+    #[cfg(not(all(
+        feature = "software-update",
+        not(any(target_os = "android", target_os = "ios"))
+    )))]
+    return String::new();
+}
+
+pub fn main_check_software_update() -> String {
+    #[cfg(all(
+        feature = "software-update",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    return crate::software_update::check(true)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    #[cfg(not(all(
+        feature = "software-update",
+        not(any(target_os = "android", target_os = "ios"))
+    )))]
+    return "Automatic updates are managed by the app distribution channel".to_owned();
+}
+
+pub fn main_download_software_update() -> String {
+    #[cfg(all(
+        feature = "software-update",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    return crate::software_update::download()
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    #[cfg(not(all(
+        feature = "software-update",
+        not(any(target_os = "android", target_os = "ios"))
+    )))]
+    return "Automatic updates are managed by the app distribution channel".to_owned();
+}
+
+pub fn main_install_software_update() -> String {
+    #[cfg(all(
+        feature = "software-update",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    return crate::software_update::install()
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    #[cfg(not(all(
+        feature = "software-update",
+        not(any(target_os = "android", target_os = "ios"))
+    )))]
+    return "Automatic updates are managed by the app distribution channel".to_owned();
+}
+
+pub fn main_set_software_update_preferences(auto_check: bool, auto_download: bool) {
+    #[cfg(all(
+        feature = "software-update",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    crate::software_update::set_preferences(auto_check, auto_download);
+    #[cfg(not(all(
+        feature = "software-update",
+        not(any(target_os = "android", target_os = "ios"))
+    )))]
+    let _ = (auto_check, auto_download);
 }
 
 pub fn main_get_fav() -> Vec<String> {
@@ -1415,20 +1509,28 @@ pub fn main_peer_exists(id: String) -> bool {
     peer_exists(&id)
 }
 
-fn recent_lan_endpoint_to_map(recent: RecentLanEndpoint) -> HashMap<&'static str, String> {
+fn recent_lan_endpoint_to_map(
+    recent: RecentLanEndpoint,
+    discovered: &[config::DiscoveryPeer],
+    now: i64,
+) -> serde_json::Value {
     let alias = PeerConfig::load(&recent.endpoint)
         .options
         .get("alias")
         .cloned()
         .unwrap_or_default();
-    HashMap::from([
-        ("id", recent.endpoint),
-        ("username", recent.username),
-        ("hostname", recent.hostname),
-        ("platform", recent.platform),
-        ("alias", alias),
-        ("fingerprint", recent.fingerprint),
-    ])
+    let presence = crate::lan::find_discovered_peer(discovered, &recent.fingerprint, &recent.endpoint);
+    serde_json::json!({
+        "id": recent.endpoint,
+        "username": recent.username,
+        "hostname": recent.hostname,
+        "platform": recent.platform,
+        "alias": alias,
+        "fingerprint": recent.fingerprint,
+        "online": presence.and_then(|peer| peer.online_state(now)),
+        "last_seen": presence.map(|peer| peer.last_seen).unwrap_or_default(),
+        "last_checked": presence.map(|peer| peer.last_checked).unwrap_or_default(),
+    })
 }
 
 pub fn main_load_recent_peers() {
@@ -1441,9 +1543,11 @@ pub fn main_load_recent_peers() {
     };
 
     if !config::APP_DIR.read().unwrap().is_empty() {
+        let discovered = config::LanPeers::load().peers;
+        let now = hbb_common::get_time();
         let peers: Vec<_> = LocalConfig::get_recent_lan_endpoints()
             .into_iter()
-            .map(recent_lan_endpoint_to_map)
+            .map(|peer| recent_lan_endpoint_to_map(peer, &discovered, now))
             .collect();
         push_to_flutter(serde_json::ser::to_string(&peers).unwrap_or_else(|_| "[]".to_owned()));
     } else {
@@ -1461,10 +1565,12 @@ pub fn main_load_fav_peers() {
     };
     if !config::APP_DIR.read().unwrap().is_empty() {
         let favs = get_fav();
+        let discovered = config::LanPeers::load().peers;
+        let now = hbb_common::get_time();
         let peers: Vec<_> = LocalConfig::get_recent_lan_endpoints()
             .into_iter()
             .filter(|recent| favs.contains(&recent.endpoint))
-            .map(recent_lan_endpoint_to_map)
+            .map(|peer| recent_lan_endpoint_to_map(peer, &discovered, now))
             .collect();
 
         push_to_flutter(serde_json::ser::to_string(&peers).unwrap_or_else(|_| "[]".to_owned()));
@@ -2144,17 +2250,6 @@ pub fn session_toggle_virtual_display(session_id: SessionID, index: i32, on: boo
     }
 }
 
-pub fn session_printer_response(
-    session_id: SessionID,
-    id: i32,
-    path: String,
-    printer_name: String,
-) {
-    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        session.printer_response(id, path, printer_name);
-    }
-}
-
 pub fn main_set_home_dir(_home: String) {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
@@ -2761,33 +2856,8 @@ pub fn main_audio_support_loopback() -> SyncReturn<bool> {
     SyncReturn(is_surpport)
 }
 
-pub fn main_get_printer_names() -> SyncReturn<String> {
-    #[cfg(target_os = "windows")]
-    return SyncReturn(
-        serde_json::to_string(&crate::platform::windows::get_printer_names().unwrap_or_default())
-            .unwrap_or_default(),
-    );
-    #[cfg(not(target_os = "windows"))]
-    return SyncReturn("".to_owned());
-}
-
 pub fn main_get_common(key: String) -> String {
-    if key == "is-printer-installed" {
-        #[cfg(target_os = "windows")]
-        {
-            return match remote_printer::is_rd_printer_installed(&get_app_name()) {
-                Ok(r) => r.to_string(),
-                Err(e) => e.to_string(),
-            };
-        }
-        #[cfg(not(target_os = "windows"))]
-        return false.to_string();
-    } else if key == "is-support-printer-driver" {
-        #[cfg(target_os = "windows")]
-        return crate::platform::is_win_10_or_greater().to_string();
-        #[cfg(not(target_os = "windows"))]
-        return false.to_string();
-    } else if key == "transfer-job-id" {
+    if key == "transfer-job-id" {
         return hbb_common::fs::get_next_job_id().to_string();
     } else if key == "has-gnome-shortcuts-inhibitor-permission" {
         #[cfg(target_os = "linux")]
@@ -2804,38 +2874,6 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
 }
 
 pub fn main_set_common(_key: String, _value: String) {
-    #[cfg(target_os = "windows")]
-    if _key == "install-printer" && crate::platform::is_win_10_or_greater() {
-        std::thread::spawn(move || {
-            let (success, msg) = match remote_printer::install_update_printer(&get_app_name()) {
-                Ok(_) => (true, "".to_owned()),
-                Err(e) => {
-                    let err = e.to_string();
-                    log::error!("Failed to install/update rd printer: {}", &err);
-                    (false, err)
-                }
-            };
-            if success {
-                // Use `ipc` to notify the server process to update the install option in the registry.
-                // Because `install_update_printer()` may prompt for permissions, there is no need to prompt again here.
-                if let Err(e) = crate::ipc::set_install_option(
-                    crate::platform::REG_NAME_INSTALL_PRINTER.to_string(),
-                    "1".to_string(),
-                ) {
-                    log::error!("Failed to set install printer option: {}", e);
-                }
-            }
-            let data = HashMap::from([
-                ("name", serde_json::json!("install-printer-res")),
-                ("success", serde_json::json!(success)),
-                ("msg", serde_json::json!(msg)),
-            ]);
-            let _res = flutter::push_global_event(
-                flutter::APP_TYPE_MAIN,
-                serde_json::ser::to_string(&data).unwrap_or("".to_owned()),
-            );
-        });
-    }
     #[cfg(target_os = "linux")]
     if _key == "clear-gnome-shortcuts-inhibitor-permission" {
         std::thread::spawn(move || {

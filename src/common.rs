@@ -114,6 +114,8 @@ impl Drop for SimpleCallOnReturn {
 }
 
 pub fn global_init() -> bool {
+    #[cfg(all(target_os = "linux", feature = "drm"))]
+    crate::platform::linux::dispatch_wayland_display_probe();
     #[cfg(target_os = "linux")]
     {
         if !crate::platform::linux::is_x11() {
@@ -150,10 +152,6 @@ pub fn is_support_file_copy_paste(ver: &str) -> bool {
 #[cfg(feature = "unix-file-copy-paste")]
 pub fn is_support_file_copy_paste_num(ver: i64) -> bool {
     ver >= hbb_common::get_version_number("1.3.8")
-}
-
-pub fn is_support_remote_print(ver: &str) -> bool {
-    hbb_common::get_version_number(ver) >= hbb_common::get_version_number("1.3.9")
 }
 
 pub fn is_support_file_paste_if_macos(ver: &str) -> bool {
